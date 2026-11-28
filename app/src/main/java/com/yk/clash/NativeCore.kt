@@ -2,8 +2,7 @@ package com.yk.clash
 
 object NativeCore {
     init { System.loadLibrary("ykcore") }
-    external fun start(config: String, directory: String, secret: String): String
-    external fun attachTun(config: String, fd: Int, secret: String): String
+    external fun start(config: String, directory: String, fd: Int, secret: String): String
     external fun requestStop()
     external fun stop()
     external fun alive(): Boolean

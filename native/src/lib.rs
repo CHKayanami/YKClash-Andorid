@@ -123,26 +123,34 @@ pub extern "system" fn Java_com_yk_clash_NativeCore_networkConfig(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_yk_clash_NativeCore_start(
-    mut env: JNIEnv, _this: JObject, config: JString, directory: JString, secret: JString,
+    mut env: JNIEnv, _this: JObject, config: JString, directory: JString, fd: jint, secret: JString,
 ) -> jstring {
-    let result = (|| -> Result<(), String> {
+    // JNI transfers a unique fd. Wrapping it in OwnedFd immediately closes it on any
+    // early failure; once registered, TunFdGuard and then tun-rs own its lifetime.
+    let descriptor = (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) });
+    let result = (|| -> Result<String, String> {
+        let descriptor = descriptor.ok_or_else(|| "无效的 VPN 接口描述符".to_string())?;
         let mut instance = INSTANCE.lock().map_err(|e| e.to_string())?;
         if instance.is_some() { return Err("内核已启动".into()); }
         STOP_REQUESTED.store(false, Ordering::SeqCst);
         let raw: String = env.get_string(&config).map_err(|e| e.to_string())?.into();
         let cwd: String = env.get_string(&directory).map_err(|e| e.to_string())?.into();
         let token: String = env.get_string(&secret).map_err(|e| e.to_string())?.into();
-        let yaml = prepare(&raw, None, &token)?;
-        let parsed = Config::Str(yaml).try_parse().map_err(|e| e.to_string())?;
+        let yaml = prepare(&raw, Some(fd), &token)?;
+        let parsed = Config::Str(yaml.clone()).try_parse().map_err(|e| e.to_string())?;
         let log_tx = logging::channel(parsed.general.log_level, &cwd)?;
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()
             .map_err(|e| e.to_string())?;
         LAST_ERROR.lock().unwrap().clear();
+        #[cfg(target_os = "android")]
+        let tun_fd = Some(register_tun_fd(descriptor));
+        #[cfg(not(target_os = "android"))]
+        let _ = descriptor;
         let token = CancellationToken::new();
         let cancellation = token.clone();
         let handle = thread::Builder::new().name("clash-core".into()).spawn(move || {
             let result = catch_unwind(AssertUnwindSafe(|| runtime.block_on(async {
-                let core = start(parsed, cwd, None, log_tx, cancellation.clone());
+                let core = start(parsed, cwd, false, log_tx, cancellation.clone());
                 tokio::pin!(core);
                 tokio::select! {
                     result = &mut core => result,
@@ -153,7 +161,7 @@ pub extern "system" fn Java_com_yk_clash_NativeCore_start(
                 }
             })));
             let message = match result {
-                Ok(Ok(())) => String::new(),
+                Ok(Ok(_)) => String::new(),
                 Ok(Err(error)) => error.to_string(),
                 Err(payload) => payload.downcast_ref::<String>().cloned()
                     .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
@@ -162,39 +170,16 @@ pub extern "system" fn Java_com_yk_clash_NativeCore_start(
             *LAST_ERROR.lock().unwrap() = message;
             runtime.shutdown_timeout(Duration::from_secs(1));
         }).map_err(|e| e.to_string())?;
-        if STOP_REQUESTED.load(Ordering::SeqCst) { token.cancel(); }
+        if STOP_REQUESTED.load(Ordering::SeqCst) {
+            token.cancel();
+            #[cfg(target_os = "android")]
+            if let Some(tun_fd) = &tun_fd { tun_fd.close_pending(); }
+        }
         *instance = Some(Instance {
             handle, token,
             #[cfg(target_os = "android")]
-            tun_fd: None,
+            tun_fd,
         });
-        Ok(())
-    })();
-    env.new_string(result.err().unwrap_or_default()).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_yk_clash_NativeCore_attachTun(
-    mut env: JNIEnv, _this: JObject, config: JString, fd: jint, secret: JString,
-) -> jstring {
-    // JNI transfers a unique fd. The registration guard closes it on every
-    // pre-adoption failure, while tun-rs becomes the sole owner after adoption.
-    let descriptor = unsafe { OwnedFd::from_raw_fd(fd) };
-    let result = (|| -> Result<String, String> {
-        let mut state = INSTANCE.lock().map_err(|e| e.to_string())?;
-        let instance = state.as_mut().filter(|instance| !instance.handle.is_finished())
-            .ok_or("内核尚未就绪")?;
-        let raw: String = env.get_string(&config).map_err(|e| e.to_string())?.into();
-        let token: String = env.get_string(&secret).map_err(|e| e.to_string())?.into();
-        let yaml = prepare(&raw, Some(fd), &token)?;
-        Config::Str(yaml.clone()).try_parse().map_err(|e| e.to_string())?;
-        #[cfg(target_os = "android")]
-        {
-            if instance.tun_fd.is_some() { return Err("VPN 接口已经接入".into()); }
-            instance.tun_fd = Some(register_tun_fd(descriptor));
-        }
-        #[cfg(not(target_os = "android"))]
-        let _ = (instance, descriptor);
         Ok(yaml)
     })();
     match result {

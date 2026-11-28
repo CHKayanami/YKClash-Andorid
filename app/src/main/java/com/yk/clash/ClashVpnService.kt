@@ -116,25 +116,6 @@ class ClashVpnService : VpnService() {
                 }.toSet()
                 val appRouting = AppRoutingPolicy(routingMode, selectedApps).plan(packageName, availableApps)
                 val exclusions = VpnRoutePolicy.exclusions(network.optJSONObject("dns2"), ipv6)
-                val secret = UUID.randomUUID().toString()
-                CoreApi.secret = secret
-                CoreLogStore.get(this).append(CoreLog(System.currentTimeMillis(), "info", "开始启动代理内核"))
-                val result = NativeCore.start(config, filesDir.absolutePath, secret)
-                check(result.isEmpty()) { result }
-                active = true
-                if (!runState.current(version)) NativeCore.requestStop()
-                val deadline = SystemClock.elapsedRealtime() + 120_000
-                var ready = false
-                while (SystemClock.elapsedRealtime() < deadline) {
-                    if (!runState.current(version)) break
-                    check(NativeCore.alive()) { NativeCore.lastError().ifBlank { "内核启动失败，请检查配置" } }
-                    if (runCatching { CoreApi.request("/version") }.isSuccess) { ready = true; break }
-                    Thread.sleep(150)
-                }
-                if (!runState.current(version)) { cleanup(); return@execute }
-                check(ready) { "内核准备超时，请检查配置和规则下载地址" }
-                CoreLogCollector.start(applicationContext, secret)
-                // Activate VPN routing only after core resources and its API are ready.
                 val builder = Builder().setSession("YKClash · ${profile.name}")
                     .setMtu(mtu).addAddress("172.19.0.1", 30).addRoute("0.0.0.0", 0)
                     .addDnsServer("172.19.0.2")
@@ -152,10 +133,24 @@ class ClashVpnService : VpnService() {
                     }
                 }
                 val tun = builder.establish() ?: throw IllegalStateException("无法创建 VPN 接口")
-                val payload = tun.use { NativeCore.attachTun(config, it.detachFd(), secret) }
-                CoreApi.request("/configs", "PUT", JSONObject().put("payload", payload))
+                if (!runState.current(version)) { tun.close(); cleanup(); return@execute }
+                val secret = UUID.randomUUID().toString()
+                CoreApi.secret = secret
+                CoreLogStore.get(this).append(CoreLog(System.currentTimeMillis(), "info", "开始启动代理内核"))
+                val payload = tun.use { NativeCore.start(config, filesDir.absolutePath, it.detachFd(), secret) }
+                active = true
+                if (!runState.current(version)) NativeCore.requestStop()
+                val deadline = SystemClock.elapsedRealtime() + 120_000
+                var ready = false
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    if (!runState.current(version)) break
+                    check(NativeCore.alive()) { NativeCore.lastError().ifBlank { "内核启动失败，请检查配置" } }
+                    if (runCatching { CoreApi.request("/version") }.isSuccess) { ready = true; break }
+                    Thread.sleep(150)
+                }
                 if (!runState.current(version)) { cleanup(); return@execute }
-                check(NativeCore.alive()) { NativeCore.lastError().ifBlank { "VPN 接入失败" } }
+                check(ready) { "内核准备超时，请检查配置和规则下载地址" }
+                CoreLogCollector.start(applicationContext, secret)
                 runCatching { RuntimeYamlStore(this).save(payload, profile.name) }
                     .onFailure { error = "运行配置已生效，但 YAML 快照保存失败：${it.message}" }
                 ipv6Active = ipv6

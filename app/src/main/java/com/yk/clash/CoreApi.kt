@@ -10,7 +10,7 @@ object CoreApi {
         val connection = URL("http://127.0.0.1:19090$path").openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 1200
-            connection.readTimeout = when { method == "PUT" && path.startsWith("/providers/") -> 60_000; method == "PUT" && path == "/configs" -> 15000; path.contains("/delay?") -> 7000; else -> 2000 }
+            connection.readTimeout = when { method == "PUT" && path.startsWith("/providers/") -> 60_000; path.contains("/delay?") -> 7000; else -> 2000 }
             connection.requestMethod = method
             connection.setRequestProperty("Authorization", "Bearer $secret")
             if (body != null) {

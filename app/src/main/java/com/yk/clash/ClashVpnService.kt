@@ -66,6 +66,7 @@ class ClashVpnService : VpnService() {
                 error = "请在系统 VPN 设置中关闭“始终开启 VPN”后再断开"
                 return START_STICKY
             }
+            if (state == "正在断开") return START_NOT_STICKY
             val version = runState.stop()
             NativeCore.requestStop()
             prefs.edit().putBoolean("resumeVpn", false).apply()

@@ -9,17 +9,16 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import com.yk.clash.ui.AppUi
-import okhttp3.*
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executors
 
 class LogsActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var history: CoreLogStore
-    private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
+    private val worker = Executors.newSingleThreadExecutor()
     private var queryGeneration = 0
     private var shownRevision = -1L
     private var loading = false
@@ -141,7 +140,7 @@ class LogsActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy() {
-        client.dispatcher.cancelAll(); client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll()
+        worker.shutdownNow()
         super.onDestroy()
     }
 
@@ -160,7 +159,7 @@ class LogsActivity : Activity() {
             if (level != null) Toast.makeText(this, "请先连接代理", Toast.LENGTH_SHORT).show()
             return
         }
-        client.dispatcher.executorService.execute {
+        worker.execute {
             val result = runCatching {
                 if (level != null) CoreApi.request("/configs", "PATCH", JSONObject().put("log-level", level))
                 CoreApi.request("/configs").optString("log-level", "warning")

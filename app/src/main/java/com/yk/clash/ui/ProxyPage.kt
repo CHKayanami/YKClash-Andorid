@@ -54,9 +54,11 @@ class ProxyPage(
     }
     private val list = ListView(activity).apply {
         divider = null; setSelector(ColorDrawable(Color.TRANSPARENT)); isVerticalScrollBarEnabled = false
-        setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(16)); clipToPadding = false
+        setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(106)); clipToPadding = false
     }
-    private val empty = ui.empty("正在加载", "读取内核代理信息")
+    private val empty = ui.empty("正在加载", "读取内核代理信息").apply {
+        setPadding(paddingLeft, paddingTop, paddingRight, paddingBottom + ui.dp(90))
+    }
     private val adapter = NodesAdapter()
     private val columns = if (resources.configuration.screenWidthDp < 340 || resources.configuration.fontScale > 1.25f) 1 else 2
 

@@ -4,6 +4,7 @@ use serde_yaml::{Mapping, Value};
 use std::{os::fd::{FromRawFd, OwnedFd}, panic::{AssertUnwindSafe, catch_unwind}, sync::{Mutex, atomic::{AtomicBool, Ordering}}, time::Duration, thread::{self, JoinHandle}};
 #[cfg(target_os = "android")]
 use clash_lib::android::{TunFdGuard, register_tun_fd};
+use tokio::runtime::Builder;
 use tokio_util::sync::CancellationToken;
 mod config_editor;
 mod resource_validator;
@@ -121,6 +122,14 @@ pub extern "system" fn Java_com_yk_clash_NativeCore_networkConfig(
     }
 }
 
+fn worker_threads_for(cores: usize) -> usize {
+    (cores / 2).clamp(2, 4)
+}
+
+fn worker_threads() -> usize {
+    thread::available_parallelism().map_or(2, |n| worker_threads_for(n.get()))
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_yk_clash_NativeCore_start(
     mut env: JNIEnv, _this: JObject, config: JString, directory: JString, fd: jint, secret: JString,
@@ -139,7 +148,10 @@ pub extern "system" fn Java_com_yk_clash_NativeCore_start(
         let yaml = prepare(&raw, Some(fd), &token)?;
         let parsed = Config::Str(yaml.clone()).try_parse().map_err(|e| e.to_string())?;
         let log_tx = logging::channel(parsed.general.log_level, &cwd)?;
-        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(worker_threads())
+            .enable_all()
+            .build()
             .map_err(|e| e.to_string())?;
         LAST_ERROR.lock().unwrap().clear();
         #[cfg(target_os = "android")]
@@ -197,6 +209,21 @@ pub extern "system" fn Java_com_yk_clash_NativeCore_requestStop(_env: JNIEnv, _t
     }
 }
 
+#[cfg(target_os = "android")]
+fn purge_allocator() {
+    use std::ffi::c_int;
+    const M_PURGE: c_int = -101;
+    const M_PURGE_ALL: c_int = -104;
+    unsafe extern "C" {
+        fn mallopt(param: c_int, value: c_int) -> c_int;
+    }
+    unsafe {
+        if mallopt(M_PURGE_ALL, 0) == 0 {
+            let _ = mallopt(M_PURGE, 0);
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_yk_clash_NativeCore_stop(_env: JNIEnv, _this: JObject) {
     if let Ok(mut instance) = INSTANCE.lock() {
@@ -207,6 +234,8 @@ pub extern "system" fn Java_com_yk_clash_NativeCore_stop(_env: JNIEnv, _this: JO
             let _ = instance.handle.join();
         }
     }
+    #[cfg(target_os = "android")]
+    purge_allocator();
 }
 
 #[unsafe(no_mangle)]
@@ -337,6 +366,16 @@ mod tests {
             }
             assert!(Config::Str(output).try_parse().is_ok());
         }
+    }
+
+    #[test]
+    fn worker_threads_stay_within_mobile_bounds() {
+        assert_eq!(worker_threads_for(1), 2);
+        assert_eq!(worker_threads_for(4), 2);
+        assert_eq!(worker_threads_for(6), 3);
+        assert_eq!(worker_threads_for(8), 4);
+        assert_eq!(worker_threads_for(16), 4);
+        assert!((2..=4).contains(&worker_threads()));
     }
 
 }

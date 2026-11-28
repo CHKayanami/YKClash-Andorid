@@ -8,7 +8,11 @@ name = "ykcore"
 crate-type = ["cdylib"]
 
 [profile.release]
-lto = "thin"
+opt-level = "s"
+codegen-units = 1
+lto = "fat"
+debug = 0
+strip = "symbols"
 
 [dependencies]
 clash-lib = { path = "../../clash-rs/clash-lib", default-features = false, features = ["standard", "tun", "shadowsocks", "tuic", "ssh", "shadowquic", "zero_copy"] }

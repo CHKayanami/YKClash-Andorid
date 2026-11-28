@@ -11,12 +11,19 @@ import android.view.View
 enum class Glyph { BACK, DASHBOARD, PROXIES, PROFILE, CONNECTIONS, SETTINGS, POWER, SPEED, CHECK, CHEVRON, MORE, REFRESH, PLUS, UPLOAD, DOWNLOAD, MEMORY, SEARCH, CLOSE, SHIELD, ARROW }
 
 @SuppressLint("ViewConstructor")
-class GlyphView(context: Context, private val glyph: Glyph, private val color: Int) : View(context) {
+class GlyphView(context: Context, private val glyph: Glyph, private var color: Int) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = this@GlyphView.color; style = Paint.Style.STROKE; strokeWidth = 1.8f
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     private val path = Path()
+
+    fun setColor(value: Int) {
+        if (color == value) return
+        color = value
+        paint.color = value
+        invalidate()
+    }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width - paddingLeft - paddingRight

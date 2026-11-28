@@ -4,18 +4,19 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.graphics.*
+import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.graphics.drawable.ShapeDrawable
-import android.graphics.drawable.shapes.Shape
-import android.view.Gravity
-import android.view.View
-import android.widget.EditText
-import android.widget.ScrollView
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 class AppUi(val context: Context) {
@@ -44,7 +45,11 @@ class AppUi(val context: Context) {
         text = value; textSize = size; setTextColor(color); includeFontPadding = false
         if (medium) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
-    fun surface(color: Int = card, radius: Int = 24): Drawable = ShapeDrawable(ContinuousShape(dp(radius).toFloat())).apply { paint.color = color }
+    fun surface(color: Int = card, radius: Int = 24): Drawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+    }
     fun touch(color: Int = card, radius: Int = 20): Drawable = RippleDrawable(
         ColorStateList.valueOf(if (dark) 0x20FFFFFF else 0x15000000), surface(color, radius), surface(Color.WHITE, radius)
     )
@@ -80,7 +85,7 @@ class AppUi(val context: Context) {
         backgroundTintList = null
         background = surface(block, 16)
         setPadding(dp(14), dp(12), dp(14), dp(12)); minimumHeight = dp(48)
-        setTextCursorDrawable(android.graphics.drawable.GradientDrawable().apply {
+        setTextCursorDrawable(GradientDrawable().apply {
             setColor(primary); setSize(dp(2), dp(24))
         })
         highlightColor = (primary and 0x00ffffff) or 0x40000000
@@ -91,7 +96,7 @@ class AppUi(val context: Context) {
             hint = hintText; isSingleLine = true; textSize = 14f
             setTextColor(ink); setHintTextColor(muted); background = null
             setPadding(dp(8), dp(10), dp(4), dp(10)); minimumHeight = dp(48)
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
             setText(initial)
         }
         val clear = iconButton(Glyph.CLOSE, "清空搜索") { input.text.clear() }.apply {
@@ -161,26 +166,5 @@ class AppUi(val context: Context) {
         addView(icon(glyph, muted, 40)); addView(gap(18))
         addView(text(title, 18f, ink, true).apply { gravity = Gravity.CENTER }); addView(gap(8))
         addView(text(detail, 13f, muted).apply { gravity = Gravity.CENTER })
-    }
-}
-
-private class ContinuousShape(private val radius: Float) : Shape() {
-    private val path = Path()
-    override fun onResize(width: Float, height: Float) {
-        val r = radius.coerceAtMost(minOf(width, height) / 2)
-        val c = r * 0.22f
-        path.reset()
-        path.moveTo(r, 0f); path.lineTo(width - r, 0f)
-        path.cubicTo(width - c, 0f, width, c, width, r)
-        path.lineTo(width, height - r); path.cubicTo(width, height - c, width - c, height, width - r, height)
-        path.lineTo(r, height); path.cubicTo(c, height, 0f, height - c, 0f, height - r)
-        path.lineTo(0f, r); path.cubicTo(0f, c, c, 0f, r, 0f); path.close()
-    }
-    override fun draw(canvas: Canvas, paint: Paint) { canvas.drawPath(path, paint) }
-    @Suppress("DEPRECATION")
-    override fun getOutline(outline: Outline) {
-        if (path.isEmpty) outline.setEmpty()
-        else if (android.os.Build.VERSION.SDK_INT >= 30) outline.setPath(path)
-        else outline.setConvexPath(path)
     }
 }

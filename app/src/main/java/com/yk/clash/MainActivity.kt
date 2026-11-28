@@ -30,6 +30,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import android.text.TextUtils
 import com.yk.clash.ui.*
@@ -62,6 +63,12 @@ class MainActivity : Activity() {
     private var proxyPage: ProxyPage? = null
     private var connectionsPage: ConnectionsPage? = null
     private var proxyTestButton: TextView? = null
+    private data class NavTab(val item: LinearLayout, val well: FrameLayout, val icon: GlyphView, val label: TextView)
+    private lateinit var toolbarHost: FrameLayout
+    private lateinit var contentHost: FrameLayout
+    private lateinit var scrollHost: ScrollView
+    private val navTabs = mutableListOf<NavTab>()
+    private var toolbarPage = -1
     private var currentMode = "rule"
     private var pendingAppRoutingMode: String? = null
     private var bodyScroll: ScrollView? = null
@@ -74,10 +81,13 @@ class MainActivity : Activity() {
     private var previousDown = 0L
     private var previousTime = 0L
     private var polling = false
-    private var preparingVpn = false
+    private val vpnControl = VpnControlState()
+    private var powerButton: View? = null
     private val poll = object : Runnable {
         override fun run() {
+            syncVpnControl()
             if (shownState != ClashVpnService.state || shownError != ClashVpnService.error || page == 2 && shownProfilesRevision != ProfileStore.changes.get()) render()
+            else updatePowerControl()
             if (page == 0 && !polling) {
                 polling = true
                 val connected = ClashVpnService.state == "已连接"
@@ -106,7 +116,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            main.postDelayed(this, 1500)
+            main.postDelayed(this, if (vpnControl.isBusy(ClashVpnService.state)) 300 else 1500)
         }
     }
 
@@ -118,6 +128,7 @@ class MainActivity : Activity() {
         store.ensureDefault()
         page = savedInstanceState?.getInt("page") ?: 0
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+        ensureShell()
         render()
         worker.execute { SubscriptionScheduler.reconcile(applicationContext) }
         handleSubscriptionIntent(intent)
@@ -152,50 +163,78 @@ class MainActivity : Activity() {
         body.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         return panel
     }
-    private fun navigate(index: Int) { page = index; render() }
-    private fun render() {
-        if (isFinishing || isDestroyed) return
-        if (renderedPage >= 0) bodyScroll?.let { scrollOffsets[renderedPage] = it.scrollY }
-        bodyScroll = null
-        proxyPage?.close(); proxyPage = null; connectionsPage?.close(); connectionsPage = null
-        proxyTestButton = null
-        shownState = ClashVpnService.state
-        shownError = ClashVpnService.error
-        shownProfilesRevision = ProfileStore.changes.get()
-        statusLabel = null; uploadLabel = null; downloadLabel = null; uploadTotalLabel = null; downloadTotalLabel = null; memoryLabel = null; connectionLabel = null
-        if (shownState != "已连接") previousTime = 0
+    private fun ensureShell() {
         val root = column().apply { setBackgroundColor(ui.page); isFocusableInTouchMode = true }
         if (Build.VERSION.SDK_INT >= 35) root.setOnApplyWindowInsetsListener { view, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom); insets
         }
-        root.addView(toolbar())
+        toolbarHost = FrameLayout(this)
+        contentHost = FrameLayout(this)
+        body = column().apply { setPadding(dp(16), dp(4), dp(16), dp(106)) }
+        scrollHost = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false; clipToPadding = false; addView(body)
+        }
+        val stage = FrameLayout(this).apply {
+            clipChildren = false
+            addView(contentHost, FrameLayout.LayoutParams(-1, -1))
+            addView(navigation(), FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        }
+        root.addView(toolbarHost, LinearLayout.LayoutParams(-1, -2))
+        root.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(root); updateSystemBars()
+    }
+    private fun navigate(index: Int) { page = index; render() }
+    private fun render() {
+        if (isFinishing || isDestroyed) return
+        syncVpnControl()
+        if (renderedPage >= 0) bodyScroll?.let { scrollOffsets[renderedPage] = it.scrollY }
+        bodyScroll = null
+        proxyPage?.close(); proxyPage = null; connectionsPage?.close(); connectionsPage = null
+        shownState = ClashVpnService.state
+        shownError = ClashVpnService.error
+        shownProfilesRevision = ProfileStore.changes.get()
+        statusLabel = null; powerButton = null; uploadLabel = null; downloadLabel = null; uploadTotalLabel = null; downloadTotalLabel = null; memoryLabel = null; connectionLabel = null
+        if (shownState != "已连接") previousTime = 0
+        val pageChanged = toolbarPage != page
+        if (pageChanged) {
+            proxyTestButton = null
+            toolbarHost.removeAllViews()
+            toolbarHost.addView(toolbar(), FrameLayout.LayoutParams(-1, -2))
+            toolbarPage = page
+        }
+        updateNavigation()
         val connected = ClashVpnService.state == "已连接"
-        val content: View = when {
-            page == 1 && connected -> ProxyPage(this, ui, store) { testing ->
+        if (page == 1 && connected) {
+            proxyTestButton?.apply { text = "测速"; isEnabled = true; alpha = 1f }
+            contentHost.removeAllViews()
+            val view = ProxyPage(this, ui, store) { testing ->
                 proxyTestButton?.apply { text = if (testing) "测速中" else "测速"; isEnabled = !testing; alpha = if (testing) 0.6f else 1f }
             }.also { proxyPage = it }
-            page == 3 && connected -> ConnectionsPage(this, ui).also { connectionsPage = it }
-            else -> {
-                body = column().apply { setPadding(dp(16), dp(4), dp(16), dp(16)) }
-                ScrollView(this).apply {
-                    isVerticalScrollBarEnabled = false; clipToPadding = false; addView(body)
-                    bodyScroll = this
-                }
+            contentHost.addView(view, FrameLayout.LayoutParams(-1, -1))
+        } else if (page == 3 && connected) {
+            contentHost.removeAllViews()
+            val view = ConnectionsPage(this, ui).also { connectionsPage = it }
+            contentHost.addView(view, FrameLayout.LayoutParams(-1, -1))
+        } else {
+            if (contentHost.childCount != 1 || contentHost.getChildAt(0) !== scrollHost) {
+                contentHost.removeAllViews()
+                (scrollHost.parent as? ViewGroup)?.removeView(scrollHost)
+                contentHost.addView(scrollHost, FrameLayout.LayoutParams(-1, -1))
             }
+            body.removeAllViews()
+            bodyScroll = scrollHost
+            when (page) {
+                0 -> dashboard()
+                1 -> requireConnected()
+                2 -> profiles()
+                3 -> requireConnected()
+                4 -> settings()
+            }
+            scrollHost.post { scrollHost.scrollTo(0, scrollOffsets[page]) }
         }
-        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(navigation(), LinearLayout.LayoutParams(-1, dp(90)))
-        setContentView(root); root.requestFocus(); updateSystemBars()
+        if (pageChanged) contentHost.requestFocus()
         renderedPage = page
-        when (page) {
-            0 -> dashboard()
-            1 -> if (!connected) requireConnected()
-            2 -> profiles()
-            3 -> if (!connected) requireConnected()
-            4 -> settings()
-        }
-        bodyScroll?.let { scroll -> scroll.post { scroll.scrollTo(0, scrollOffsets[page]) } }
     }
     @Suppress("DEPRECATION")
     private fun updateSystemBars() {
@@ -235,27 +274,48 @@ class MainActivity : Activity() {
     }
     private fun navigation(): View {
         val dock = ui.row().apply {
-            background = ui.surface(ui.card, 28); elevation = dp(3).toFloat()
+            background = ui.surface(ui.card, 28)
+            elevation = dp(4).toFloat()
+            if (Build.VERSION.SDK_INT >= 28) {
+                outlineAmbientShadowColor = if (ui.dark) 0x80000000.toInt() else 0x33000000
+                outlineSpotShadowColor = if (ui.dark) 0x99000000.toInt() else 0x40000000
+            }
+            isClickable = true
             setPadding(dp(5), dp(7), dp(5), dp(7))
         }
         val icons = listOf(Glyph.DASHBOARD, Glyph.PROXIES, Glyph.PROFILE, Glyph.CONNECTIONS, Glyph.SETTINGS)
+        navTabs.clear()
         listOf("概览", "代理", "配置", "连接", "设置").forEachIndexed { index, label ->
-            val selected = index == page
+            val well = FrameLayout(this@MainActivity)
+            val icon = ui.icon(icons[index], muted, 22)
+            well.addView(icon, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            val textView = ui.text(label, 12f, muted).apply { gravity = Gravity.CENTER }
             val item = column().apply {
                 gravity = Gravity.CENTER; minimumHeight = dp(56)
-                val well = FrameLayout(this@MainActivity).apply {
-                    if (selected) background = ui.surface(ui.block, 14)
-                    addView(ui.icon(icons[index], if (selected) accent else muted, 22), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
-                }
                 addView(well, LinearLayout.LayoutParams(dp(52), dp(30)))
-                addView(ui.gap(4)); addView(ui.text(label, 12f, if (selected) accent else muted, selected).apply { gravity = Gravity.CENTER })
-                isSelected = selected; isFocusable = true; contentDescription = label
-                background = ui.touch(ui.card, 20); setOnClickListener { navigate(index) }
+                addView(ui.gap(4)); addView(textView)
+                isFocusable = true; contentDescription = label
+                background = ui.touch(Color.TRANSPARENT, 20); setOnClickListener { navigate(index) }
             }
+            navTabs.add(NavTab(item, well, icon, textView))
             dock.addView(item, LinearLayout.LayoutParams(0, dp(56), 1f))
         }
         return FrameLayout(this).apply {
-            setPadding(dp(16), dp(8), dp(16), dp(12)); addView(dock, FrameLayout.LayoutParams(-1, dp(70)))
+            clipToPadding = false
+            clipChildren = false
+            setPadding(dp(16), dp(8), dp(16), dp(12))
+            addView(dock, FrameLayout.LayoutParams(-1, dp(70)))
+        }
+    }
+    private fun updateNavigation() {
+        val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        navTabs.forEachIndexed { index, tab ->
+            val selected = index == page
+            tab.well.background = if (selected) ui.surface(ui.block, 14) else null
+            tab.icon.setColor(if (selected) accent else muted)
+            tab.label.setTextColor(if (selected) accent else muted)
+            tab.label.typeface = if (selected) medium else Typeface.DEFAULT
+            tab.item.isSelected = selected
         }
     }
     private fun dashboardNetworkSwitches() {
@@ -289,12 +349,13 @@ class MainActivity : Activity() {
         if (ipv6Mode == "profile" || !prefs.contains("quic")) {
             val selected = store.selected()
             async({
-                runCatching { selected?.let { JSONObject(NativeCore.configDocument(store.read(it))) } }.getOrNull() ?: JSONObject()
-            }) { config ->
+                runCatching { selected?.let { NetworkSettings.readProfileSwitches(store.read(it)) } }
+                    .getOrNull() ?: NetworkSettings.ProfileSwitches(ipv6 = false, quic = true)
+            }) { switches ->
                 @Suppress("UNCHECKED_CAST")
                 fun update(button: TextView, value: Boolean) { (button.tag as (Boolean) -> Unit)(value) }
-                if (ipv6Mode == "profile") update(ipv6, config.optBoolean("ipv6", false))
-                if (!prefs.contains("quic")) update(quic, config.optBoolean("quic", config.optBoolean("allow-quic", config.optBoolean("allow_quic", true))))
+                if (ipv6Mode == "profile") update(ipv6, switches.ipv6)
+                if (!prefs.contains("quic")) update(quic, switches.quic)
             }
         }
     }
@@ -303,19 +364,19 @@ class MainActivity : Activity() {
         val service = ui.panel().apply {
             val info = column().apply {
                 addView(ui.text("代理服务", 13f, muted)); addView(ui.gap(10))
-                statusLabel = ui.text(if (shownState == "已断开") "未连接" else shownState, 26f, ink, true); addView(statusLabel)
+                statusLabel = ui.text(vpnControl.displayStatus(shownState), 26f, ink, true); addView(statusLabel)
                 addView(ui.gap(8)); addView(ui.text(store.selected()?.name ?: "选择配置后开始使用", 13f, muted))
             }
             addView(ui.row().apply {
                 addView(info, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(ui.iconButton(Glyph.POWER, if (connected) "断开代理" else "启动代理", connected) { toggleVpn() }.apply {
-                    isEnabled = !ClashVpnService.alwaysOnActive
-                    alpha = if (ClashVpnService.alwaysOnActive) 0.5f else 1f
+                val toggle = ui.iconButton(Glyph.POWER, if (connected) "断开代理" else "启动代理", connected) { toggleVpn() }.apply {
                     minimumHeight = dp(64); minimumWidth = dp(64)
                     setPadding(dp(19), dp(19), dp(19), dp(19)); background = ui.touch(if (connected) accent else ui.block, 24)
-                }, LinearLayout.LayoutParams(dp(64), dp(64)))
+                }.also { powerButton = it }
+                addView(toggle, LinearLayout.LayoutParams(dp(64), dp(64)))
             })
         }
+        updatePowerControl()
         body.addView(service, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         if (ClashVpnService.error.isNotBlank()) card("服务提示", ClashVpnService.error).getChildAt(0).let { (it as TextView).setTextColor(ui.danger) }
         val traffic = ui.panel().apply {
@@ -402,17 +463,45 @@ class MainActivity : Activity() {
             }
         }
     }
+    private fun syncVpnControl() = vpnControl.sync(ClashVpnService.state, ClashVpnService.error, SystemClock.elapsedRealtime())
+    private fun reschedulePoll(delayMs: Long) { main.removeCallbacks(poll); main.postDelayed(poll, delayMs) }
+    private fun updatePowerControl() {
+        val state = ClashVpnService.state
+        val statusText = vpnControl.displayStatus(state)
+        statusLabel?.text = statusText
+        val enabled = vpnControl.canToggle(state, ClashVpnService.alwaysOnActive)
+        val busy = vpnControl.isBusy(state)
+        powerButton?.apply {
+            isEnabled = enabled
+            isClickable = enabled
+            alpha = if (enabled) 1f else 0.5f
+            contentDescription = when {
+                busy -> statusText
+                state == "已连接" -> "断开代理"
+                else -> "启动代理"
+            }
+        }
+    }
     private fun toggleVpn() {
+        syncVpnControl()
         if (ClashVpnService.alwaysOnActive) { toast("请在系统 VPN 设置中管理始终开启的连接"); return }
+        if (vpnControl.isBusy(ClashVpnService.state)) return
         if (ClashVpnService.state != "已断开") {
-            startService(Intent(this, ClashVpnService::class.java).setAction(ClashVpnService.STOP)); return
+            vpnControl.beginStopping(SystemClock.elapsedRealtime())
+            updatePowerControl()
+            reschedulePoll(300)
+            runCatching { startService(Intent(this, ClashVpnService::class.java).setAction(ClashVpnService.STOP)) }
+                .onFailure { vpnControl.clearPending(); updatePowerControl(); toast(it.message ?: "断开失败") }
+            return
         }
         if (store.selected() == null) { page = 2; render(); toast("请先导入配置"); return }
         startVpn()
     }
     private fun startVpn() {
-        if (preparingVpn || ClashVpnService.state != "已断开" || !checkAppRoutingSelection()) return
-        preparingVpn = true
+        syncVpnControl()
+        if (vpnControl.isBusy(ClashVpnService.state) || ClashVpnService.state != "已断开" || !checkAppRoutingSelection()) return
+        vpnControl.preparing = true
+        updatePowerControl()
         async({
             val profile = store.selected() ?: error("请先导入并选择配置")
             val merged = GlobalOverrideStore(this).resolve(store.read(profile))
@@ -420,11 +509,16 @@ class MainActivity : Activity() {
             val generated = JSONObject(NativeCore.networkConfig(merged, mode, NetworkSettings.mtu(this))).getString("config")
             val document = JSONObject(NativeCore.convertYamlMapping(generated, false))
             profile.id to NodeAvailability.hasNodes(document)
-        }, onFailure = { preparingVpn = false }) { (profileId, hasNodes) ->
-            preparingVpn = false
-            if (ClashVpnService.state != "已断开") return@async
-            if (store.selected()?.id != profileId) { toast("所选配置已变化，请重新连接"); return@async }
+        }, onFailure = { vpnControl.preparing = false; updatePowerControl() }) { (profileId, hasNodes) ->
+            if (ClashVpnService.state != "已断开") {
+                vpnControl.preparing = false; updatePowerControl(); return@async
+            }
+            if (store.selected()?.id != profileId) {
+                vpnControl.preparing = false; updatePowerControl(); toast("所选配置已变化，请重新连接"); return@async
+            }
             if (!hasNodes) {
+                vpnControl.preparing = false
+                updatePowerControl()
                 ui.choiceDialog("当前配置没有代理节点", listOf("配置全局节点", "订阅配置"),
                     listOf("添加或导入节点，应用于所有配置", "选择已有订阅，或添加远程订阅获取节点"), -1) { which ->
                     if (which == 0) startActivity(Intent(this, NodeActivity::class.java))
@@ -432,12 +526,22 @@ class MainActivity : Activity() {
                 }
                 return@async
             }
-            if (!checkAppRoutingSelection()) return@async
+            if (!checkAppRoutingSelection()) {
+                vpnControl.preparing = false; updatePowerControl(); return@async
+            }
             val request = VpnService.prepare(this)
             if (request != null) {
-                preparingVpn = true
+                vpnControl.preparing = true
+                updatePowerControl()
                 startActivityForResult(request, 1)
-            } else startForegroundService(Intent(this, ClashVpnService::class.java).setAction(ClashVpnService.START))
+            } else {
+                ClashVpnService.error = ""
+                vpnControl.beginStarting(SystemClock.elapsedRealtime())
+                updatePowerControl()
+                reschedulePoll(300)
+                runCatching { startForegroundService(Intent(this, ClashVpnService::class.java).setAction(ClashVpnService.START)) }
+                    .onFailure { vpnControl.clearPending(); updatePowerControl(); toast(it.message ?: "启动失败") }
+            }
         }
     }
     private fun checkAppRoutingSelection(): Boolean {
@@ -458,7 +562,10 @@ class MainActivity : Activity() {
     @Deprecated("Platform activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 1) preparingVpn = false
+        if (requestCode == 1) {
+            vpnControl.preparing = false
+            updatePowerControl()
+        }
         if (resultCode != RESULT_OK) return
         if (requestCode == 1) startVpn()
         if (requestCode == 4) {

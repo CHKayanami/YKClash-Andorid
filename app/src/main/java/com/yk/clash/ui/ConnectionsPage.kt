@@ -42,9 +42,11 @@ class ConnectionsPage(private val activity: Activity, private val ui: AppUi) : L
     }
     private val list = ListView(activity).apply {
         divider = null; setSelector(ColorDrawable(Color.TRANSPARENT)); isVerticalScrollBarEnabled = false
-        setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(16)); clipToPadding = false
+        setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(106)); clipToPadding = false
     }
-    private val empty = ui.empty("暂无活动连接", "开始访问网络后，命中的规则集将在这里显示", Glyph.CONNECTIONS)
+    private val empty = ui.empty("暂无活动连接", "开始访问网络后，命中的规则集将在这里显示", Glyph.CONNECTIONS).apply {
+        setPadding(paddingLeft, paddingTop, paddingRight, paddingBottom + ui.dp(90))
+    }
     private val adapter = RecordsAdapter()
     private val poll = object : Runnable {
         override fun run() { if (!closed && !paused) reload(); if (!closed) main.postDelayed(this, 2000) }
